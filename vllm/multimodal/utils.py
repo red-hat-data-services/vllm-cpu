@@ -18,13 +18,14 @@ from typing_extensions import deprecated
 from urllib3.util import Url, parse_url
 
 import vllm.envs as envs
-from vllm.connections import HTTPConnection, global_http_connection
+from vllm.connections import (HTTPConnection, MediaRequestDownloadBudget,
+                              global_http_connection)
 from vllm.distributed import (get_tensor_model_parallel_rank,
                               get_tensor_model_parallel_world_size,
                               tensor_model_parallel_all_gather)
 
 from .audio import AudioMediaIO
-from .base import MediaIO
+from .base import MediaDecodedBudget, MediaIO
 from .image import ImageEmbeddingMediaIO, ImageMediaIO
 from .video import VideoMediaIO
 
@@ -52,7 +53,9 @@ class MediaConnector:
         connection: HTTPConnection = global_http_connection,
         *,
         allowed_local_media_path: str = "",
-        allowed_media_domains: list[str] | None = None,
+        allowed_media_domains: Optional[list[str]] = None,
+        decoded_budget: Optional[MediaDecodedBudget] = None,
+        download_budget: Optional[MediaRequestDownloadBudget] = None,
     ) -> None:
         """
         Args:
@@ -72,6 +75,8 @@ class MediaConnector:
             str, Any]] = media_io_kwargs if media_io_kwargs else {}
         self.connection = connection
         self.allowed_media_domains = allowed_media_domains
+        self.decoded_budget = decoded_budget
+        self.download_budget = download_budget
 
         if allowed_local_media_path:
             allowed_local_media_path_ = Path(allowed_local_media_path)
@@ -88,6 +93,13 @@ class MediaConnector:
             allowed_local_media_path_ = None
 
         self.allowed_local_media_path = allowed_local_media_path_
+
+    def _image_io(self, image_mode: str = "RGB") -> ImageMediaIO:
+        return ImageMediaIO(
+            image_mode=image_mode,
+            decoded_budget=self.decoded_budget,
+            **self.media_io_kwargs.get("image", {}),
+        )
 
     def _load_data_url(
         self,
@@ -127,15 +139,12 @@ class MediaConnector:
         return media_io.load_file(filepath)
 
     def _assert_url_in_allowed_media_domains(self, url_spec: Url) -> None:
-        if (
-            self.allowed_media_domains
-            and url_spec.hostname not in self.allowed_media_domains
-        ):
+        if (self.allowed_media_domains
+                and url_spec.hostname not in self.allowed_media_domains):
             raise ValueError(
                 f"The URL must be from one of the allowed domains: "
                 f"{self.allowed_media_domains}. Input URL domain: "
-                f"{url_spec.hostname}"
-            )
+                f"{url_spec.hostname}")
 
     def load_from_url(
         self,
@@ -150,10 +159,14 @@ class MediaConnector:
             self._assert_url_in_allowed_media_domains(url_spec)
 
             connection = self.connection
+            budget_kwargs = ({
+                "request_budget": self.download_budget
+            } if self.download_budget is not None else {})
             data = connection.get_bytes(
                 url,
                 timeout=fetch_timeout,
                 allow_redirects=envs.VLLM_MEDIA_URL_ALLOW_REDIRECTS,
+                **budget_kwargs,
             )
 
             return media_io.load_bytes(data)
@@ -181,10 +194,14 @@ class MediaConnector:
             self._assert_url_in_allowed_media_domains(url_spec)
 
             connection = self.connection
+            budget_kwargs = ({
+                "request_budget": self.download_budget
+            } if self.download_budget is not None else {})
             data = await connection.async_get_bytes(
                 url,
                 timeout=fetch_timeout,
                 allow_redirects=envs.VLLM_MEDIA_URL_ALLOW_REDIRECTS,
+                **budget_kwargs,
             )
             future = loop.run_in_executor(global_thread_pool,
                                           media_io.load_bytes, data)
@@ -211,7 +228,8 @@ class MediaConnector:
         """
         Load audio from a URL.
         """
-        audio_io = AudioMediaIO(**self.media_io_kwargs.get("audio", {}))
+        audio_io = AudioMediaIO(decoded_budget=self.decoded_budget,
+                                **self.media_io_kwargs.get("audio", {}))
 
         return self.load_from_url(
             audio_url,
@@ -226,7 +244,8 @@ class MediaConnector:
         """
         Asynchronously fetch audio from a URL.
         """
-        audio_io = AudioMediaIO(**self.media_io_kwargs.get("audio", {}))
+        audio_io = AudioMediaIO(decoded_budget=self.decoded_budget,
+                                **self.media_io_kwargs.get("audio", {}))
 
         return await self.load_from_url_async(
             audio_url,
@@ -245,8 +264,7 @@ class MediaConnector:
 
         By default, the image is converted into RGB format.
         """
-        image_io = ImageMediaIO(image_mode=image_mode,
-                                **self.media_io_kwargs.get("image", {}))
+        image_io = self._image_io(image_mode)
 
         try:
             return self.load_from_url(
@@ -269,8 +287,7 @@ class MediaConnector:
 
         By default, the image is converted into RGB format.
         """
-        image_io = ImageMediaIO(image_mode=image_mode,
-                                **self.media_io_kwargs.get("image", {}))
+        image_io = self._image_io(image_mode)
 
         try:
             return await self.load_from_url_async(
@@ -291,8 +308,7 @@ class MediaConnector:
         """
         Load video from a HTTP or base64 data URL.
         """
-        image_io = ImageMediaIO(image_mode=image_mode,
-                                **self.media_io_kwargs.get("image", {}))
+        image_io = self._image_io(image_mode)
         video_io = VideoMediaIO(image_io,
                                 **self.media_io_kwargs.get("video", {}))
 
@@ -313,8 +329,7 @@ class MediaConnector:
 
         By default, the image is converted into RGB format.
         """
-        image_io = ImageMediaIO(image_mode=image_mode,
-                                **self.media_io_kwargs.get("image", {}))
+        image_io = self._image_io(image_mode)
         video_io = VideoMediaIO(image_io,
                                 **self.media_io_kwargs.get("video", {}))
 
