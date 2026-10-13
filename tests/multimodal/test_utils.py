@@ -463,3 +463,155 @@ def run_dp_sharded_vision_model_vs_direct(local_rank: int, world_size: int,
 
     # Check that the outputs are close (they should be identical)
     assert torch.allclose(direct_output, sharded_output, rtol=1e-5, atol=1e-5)
+
+
+class _SyncResponse:
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.iterated = 0
+
+    def __enter__(self) -> "_SyncResponse":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_content(self, _chunk_size: int):
+        for chunk in self._chunks:
+            self.iterated += 1
+            yield chunk
+
+
+class _AsyncContent:
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.iterated = 0
+
+    async def iter_chunked(self, _chunk_size: int):
+        for chunk in self._chunks:
+            self.iterated += 1
+            yield chunk
+
+
+class _AsyncResponse:
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.content = _AsyncContent(chunks)
+
+    async def __aenter__(self) -> "_AsyncResponse":
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+
+def test_request_download_budget_counts_across_responses(
+    monkeypatch: pytest.MonkeyPatch, ) -> None:
+    from unittest.mock import patch
+
+    import vllm.envs as envs
+    from vllm.connections import HTTPConnection, MediaRequestDownloadBudget
+
+    one_mib = 1024 * 1024
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB", 1)
+    budget = MediaRequestDownloadBudget()
+    connection = HTTPConnection()
+    first = _SyncResponse([b"a" * (3 * one_mib // 4)])
+    second = _SyncResponse([b"b" * (one_mib // 2)])
+
+    with patch.object(connection, "get_response", side_effect=[first, second]):
+        connection.get_bytes("http://example.com/one", request_budget=budget)
+        with pytest.raises(ValueError,
+                           match="VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB"):
+            connection.get_bytes("http://example.com/two",
+                                 request_budget=budget)
+
+    assert budget.used == 3 * one_mib // 4
+    assert second.iterated == 1
+
+
+@pytest.mark.asyncio
+async def test_async_request_download_budget_counts_across_responses(
+    monkeypatch: pytest.MonkeyPatch, ) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    import vllm.envs as envs
+    from vllm.connections import HTTPConnection, MediaRequestDownloadBudget
+
+    one_mib = 1024 * 1024
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB", 1)
+    budget = MediaRequestDownloadBudget()
+    connection = HTTPConnection()
+    first = _AsyncResponse([b"a" * (3 * one_mib // 4)])
+    second = _AsyncResponse([b"b" * (one_mib // 2)])
+
+    with patch.object(connection,
+                      "get_async_response",
+                      new=AsyncMock(side_effect=[first, second])):
+        await connection.async_get_bytes("http://example.com/one",
+                                         request_budget=budget)
+        with pytest.raises(ValueError,
+                           match="VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB"):
+            await connection.async_get_bytes("http://example.com/two",
+                                             request_budget=budget)
+
+    assert budget.used == 3 * one_mib // 4
+    assert second.content.iterated == 1
+
+
+def test_request_budget_audio_and_shared_image_audio_budget(
+    monkeypatch: pytest.MonkeyPatch, ) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from io import BytesIO
+    from unittest.mock import patch
+
+    import numpy as np
+    from PIL import Image
+
+    import vllm.envs as envs
+    from vllm.multimodal import audio as audio_module
+    from vllm.multimodal.audio import AudioMediaIO
+    from vllm.multimodal.base import MediaDecodedBudget
+    from vllm.multimodal.image import ImageMediaIO
+
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", 24)
+    budget = MediaDecodedBudget()
+    image_bytes = BytesIO()
+    Image.new("RGB", (2, 3)).save(image_bytes, format="PNG")
+    ImageMediaIO(decoded_budget=budget).load_bytes(image_bytes.getvalue())
+
+    with (
+            patch.object(audio_module.librosa, "load") as decode,
+            pytest.raises(ValueError,
+                          match="VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"),
+    ):
+        AudioMediaIO(decoded_budget=budget).load_bytes(b"audio")
+
+    decode.assert_not_called()
+
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", 512)
+    parallel_budget = MediaDecodedBudget()
+    audio_io = AudioMediaIO(decoded_budget=parallel_budget)
+    decoding = threading.Barrier(2)
+
+    def _decode(*_args, **_kwargs):
+        decoding.wait(timeout=5)
+        return np.zeros(32, dtype=np.float32), 16000
+
+    with (
+            patch.object(audio_module.librosa, "load", side_effect=_decode),
+            ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        results = list(pool.map(audio_io.load_bytes, [b"a", b"b"]))
+
+    assert len(results) == 2
+    assert parallel_budget.used == 256

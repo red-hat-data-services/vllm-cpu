@@ -148,3 +148,81 @@ def test_rgba_background_color_validation():
     ImageMediaIO(rgba_background_color=(0, 0, 0))  # Should not raise
     ImageMediaIO(rgba_background_color=[255, 255, 255])  # Should not raise
     ImageMediaIO(rgba_background_color=(128, 128, 128))  # Should not raise
+
+
+def _png_bytes(width: int, height: int) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (width, height), (1, 2, 3)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_request_decoded_budget_rejects_aggregate(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import vllm.envs as envs
+    from vllm.multimodal.base import MediaDecodedBudget
+    from vllm.multimodal.image import ImageMediaIO
+
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", 600)
+    budget = MediaDecodedBudget()
+    image_io = ImageMediaIO(decoded_budget=budget)
+    data = _png_bytes(10, 10)
+
+    image_io.load_bytes(data)
+    with pytest.raises(ValueError,
+                       match="VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"):
+        image_io.load_bytes(data)
+
+
+def test_request_decoded_budget_accepts_images_within_limit(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import vllm.envs as envs
+    from vllm.multimodal.base import MediaDecodedBudget
+    from vllm.multimodal.image import ImageMediaIO
+
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", 800)
+    budget = MediaDecodedBudget()
+    image_io = ImageMediaIO(decoded_budget=budget)
+    data = _png_bytes(10, 10)
+
+    image_io.load_bytes(data)
+    image_io.load_bytes(data)
+    assert budget.used == 800
+
+
+def test_request_decoded_budget_disabled(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import vllm.envs as envs
+    from vllm.multimodal.base import MediaDecodedBudget
+    from vllm.multimodal.image import ImageMediaIO
+
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", 0)
+    budget = MediaDecodedBudget()
+    image_io = ImageMediaIO(decoded_budget=budget)
+    data = _png_bytes(100, 100)
+
+    image_io.load_bytes(data)
+    image_io.load_bytes(data)
+    assert budget.used == 0
+
+
+def test_media_connector_enforces_request_decoded_budget(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import pybase64
+
+    import vllm.envs as envs
+    from vllm.multimodal.base import MediaDecodedBudget
+    from vllm.multimodal.utils import MediaConnector
+
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", 600)
+    b64 = pybase64.b64encode(_png_bytes(10, 10)).decode()
+    url = f"data:image/png;base64,{b64}"
+    connector = MediaConnector(decoded_budget=MediaDecodedBudget())
+
+    connector.fetch_image(url)
+    with pytest.raises(ValueError,
+                       match="VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"):
+        connector.fetch_image(url)

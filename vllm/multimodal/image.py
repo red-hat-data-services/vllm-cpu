@@ -3,13 +3,13 @@
 
 from io import BytesIO
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
 import pybase64
 import torch
 from PIL import Image
 
-from .base import MediaIO
+from .base import MediaDecodedBudget, MediaIO
 
 
 def rescale_image_size(image: Image.Image,
@@ -46,10 +46,17 @@ def convert_image_mode(image: Image.Image, to_mode: str):
 
 class ImageMediaIO(MediaIO[Image.Image]):
 
-    def __init__(self, image_mode: str = "RGB", **kwargs) -> None:
+    def __init__(
+        self,
+        image_mode: str = "RGB",
+        *,
+        decoded_budget: Optional[MediaDecodedBudget] = None,
+        **kwargs,
+    ) -> None:
         super().__init__()
 
         self.image_mode = image_mode
+        self.decoded_budget = decoded_budget
         # `kwargs` contains custom arguments from
         # --media-io-kwargs for this modality.
         # They can be passed to the underlying
@@ -82,8 +89,14 @@ class ImageMediaIO(MediaIO[Image.Image]):
         else:
             return convert_image_mode(image, self.image_mode)
 
+    def _charge_image_budget(self, image: Image.Image) -> None:
+        if self.decoded_budget is not None:
+            w, h = image.size
+            self.decoded_budget.charge(w * h * 4)
+
     def load_bytes(self, data: bytes) -> Image.Image:
         image = Image.open(BytesIO(data))
+        self._charge_image_budget(image)
         image.load()
         return self._convert_image_mode(image)
 
@@ -92,6 +105,7 @@ class ImageMediaIO(MediaIO[Image.Image]):
 
     def load_file(self, filepath: Path) -> Image.Image:
         image = Image.open(filepath)
+        self._charge_image_budget(image)
         image.load()
         return self._convert_image_mode(image)
 

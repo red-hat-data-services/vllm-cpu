@@ -39,9 +39,11 @@ from transformers import (PreTrainedTokenizer, PreTrainedTokenizerFast,
 from typing_extensions import Required, TypeAlias, TypedDict
 
 from vllm.config import ModelConfig
+from vllm.connections import MediaRequestDownloadBudget
 from vllm.logger import init_logger
 from vllm.model_executor.models import SupportsMultiModal
 from vllm.multimodal import MULTIMODAL_REGISTRY, MultiModalDataDict
+from vllm.multimodal.base import MediaDecodedBudget
 from vllm.multimodal.utils import MediaConnector
 # yapf: disable
 from vllm.transformers_utils.chat_templates import (
@@ -531,6 +533,8 @@ class BaseMultiModalItemTracker(ABC, Generic[_T]):
         self._tokenizer = tokenizer
 
         self._items_by_modality = defaultdict[str, list[_T]](list)
+        self.decoded_budget = MediaDecodedBudget()
+        self.download_budget = MediaRequestDownloadBudget()
 
     @property
     def model_config(self) -> ModelConfig:
@@ -693,6 +697,8 @@ class MultiModalContentParser(BaseMultiModalContentParser):
         self._connector = MediaConnector(
             media_io_kwargs=self._tracker._model_config.media_io_kwargs,
             allowed_local_media_path=tracker.allowed_local_media_path,
+            decoded_budget=self._tracker.decoded_budget,
+            download_budget=self._tracker.download_budget,
         )
 
     def parse_image(self, image_url: str) -> None:
@@ -717,6 +723,9 @@ class MultiModalContentParser(BaseMultiModalContentParser):
         self._add_placeholder("image", placeholder)
 
     def parse_image_pil(self, image_pil: Image.Image) -> None:
+        if image_pil is not None:
+            self._tracker.decoded_budget.charge(image_pil.size[0] *
+                                                image_pil.size[1] * 4)
         placeholder = self._tracker.add("image", image_pil)
         self._add_placeholder("image", placeholder)
 
@@ -748,7 +757,9 @@ class AsyncMultiModalContentParser(BaseMultiModalContentParser):
         self._tracker = tracker
         self._connector = MediaConnector(
             media_io_kwargs=self._tracker._model_config.media_io_kwargs,
-            allowed_local_media_path=tracker.allowed_local_media_path
+            allowed_local_media_path=tracker.allowed_local_media_path,
+            decoded_budget=self._tracker.decoded_budget,
+            download_budget=self._tracker.download_budget,
         )
 
     def parse_image(self, image_url: str) -> None:
@@ -777,6 +788,9 @@ class AsyncMultiModalContentParser(BaseMultiModalContentParser):
         self._add_placeholder("image", placeholder)
 
     def parse_image_pil(self, image_pil: Image.Image) -> None:
+        if image_pil is not None:
+            self._tracker.decoded_budget.charge(image_pil.size[0] *
+                                                image_pil.size[1] * 4)
         future: asyncio.Future[Image.Image] = asyncio.Future()
         future.set_result(image_pil)
 
@@ -939,12 +953,22 @@ _RefusalParser = partial(cast, ChatCompletionContentPartRefusalParam)
 _PILImageParser = partial(cast, CustomChatCompletionContentPILImageParam)
 _ThinkParser = partial(cast, CustomThinkCompletionContentParam)
 # Need to validate url objects
-_ImageParser = TypeAdapter(ChatCompletionContentPartImageParam).validate_python
-_AudioParser = TypeAdapter(ChatCompletionContentPartAudioParam).validate_python
-_VideoParser = TypeAdapter(ChatCompletionContentPartVideoParam).validate_python
+_ImageParser: Callable[
+    [Any],
+    ChatCompletionContentPartImageParam] = TypeAdapter(
+        ChatCompletionContentPartImageParam).validate_python
+_AudioParser: Callable[
+    [Any],
+    ChatCompletionContentPartAudioParam] = TypeAdapter(
+        ChatCompletionContentPartAudioParam).validate_python
+_VideoParser: Callable[
+    [Any],
+    ChatCompletionContentPartVideoParam] = TypeAdapter(
+        ChatCompletionContentPartVideoParam).validate_python
 
-_ResponsesInputImageParser = TypeAdapter(
-    ResponseInputImageParam).validate_python
+_ResponsesInputImageParser: Callable[
+    [Any], ResponseInputImageParam] = TypeAdapter(
+        ResponseInputImageParam).validate_python
 _ContentPart: TypeAlias = Union[str, dict[str, str], InputAudio, PILImage]
 
 # Define a mapping from part types to their corresponding parsing functions.
