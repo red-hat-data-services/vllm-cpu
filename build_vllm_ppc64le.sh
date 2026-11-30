@@ -169,11 +169,45 @@ git clone --recursive https://github.com/opencv/opencv-python.git -b ${OPENCV_VE
     uv build --wheel --out-dir ${WHEEL_DIR}
 }
 
+
+install_fastar() {
+    cd "${CURDIR}"
+
+    export FASTAR_VERSION=${FASTAR_VERSION:-"v0.12.0"}
+
+    TEMP_BUILD_DIR=$(mktemp -d)
+    cd "${TEMP_BUILD_DIR}"
+
+    : ================== Installing Fastar ==================
+
+    git clone https://github.com/DoctorJohn/fastar.git
+    cd fastar
+
+    git checkout "${FASTAR_VERSION}"
+
+    # Update Rust dependencies
+    cargo update
+
+    # Build the Python wheel using maturin
+    python3.12 -m maturin build \
+        --release \
+        --interpreter python3.12 \
+        --locked \
+        --out "${WHEEL_DIR}"
+
+    # Build wheel using uv
+    uv build --wheel --out-dir "${WHEEL_DIR}"
+
+    cd "${CURDIR}"
+    rm -rf "${TEMP_BUILD_DIR}"
+}
+
+
 install_torch_family
 install_pyarrow
 install_numba
 install_opencv
-
+install_fastar
 #wait $(jobs -p)
 
 # back to vLLM root
