@@ -188,15 +188,8 @@ install_fastar() {
     # Update Rust dependencies
     cargo update
 
-    # Build the Python wheel using maturin
-    python3.12 -m maturin build \
-        --release \
-        --interpreter python3.12 \
-        --locked \
-        --out "${WHEEL_DIR}"
-
     # Build wheel using uv
-    uv build --wheel --out-dir "${WHEEL_DIR}"
+    uv build --wheel --out-dir "${WHEEL_DIR}" --python 3.12
 
     cd "${CURDIR}"
     rm -rf "${TEMP_BUILD_DIR}"
