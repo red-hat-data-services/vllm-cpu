@@ -165,8 +165,8 @@ git clone --recursive https://github.com/opencv/opencv-python.git -b ${OPENCV_VE
     cd opencv-python && \
     if  [[ ${OPENCV_VERSION} == "92" ]]; then sed -i 's/__ARCH_PWR10__/__ARCH_PWR10__)/' opencv/modules/core/include/opencv2/core/vsx_utils.hpp; fi && \
     sed -i -E -e 's/"setuptools.+",/"setuptools",/g' pyproject.toml && \
-    #python -m build --wheel --installer=uv --outdir ${WHEEL_DIR}
-    uv build --wheel --out-dir ${WHEEL_DIR}
+    echo "scikit-build<0.19" > /tmp/opencv_build_constraints.txt && \
+    uv build --wheel --build-constraint /tmp/opencv_build_constraints.txt --out-dir ${WHEEL_DIR}
 }
 
 
