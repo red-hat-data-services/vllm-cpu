@@ -201,6 +201,25 @@ uv pip install maturin
 python -m maturin build --release --out "${WHEEL_DIR}"
 
 # -------------------------
+# fastar (built from source to pick up patched Rust deps, e.g. zstd-safe)
+# -------------------------
+cd ${CURDIR}
+
+export FASTAR_VERSION=${FASTAR_VERSION:-"v0.12.0"}
+
+git clone https://github.com/DoctorJohn/fastar.git
+cd fastar
+git checkout "${FASTAR_VERSION}"
+
+# Update Rust dependencies (pulls in fixed zstd-safe)
+cargo update
+
+# Build wheel using uv
+uv build --wheel --out-dir "${WHEEL_DIR}" --python 3.12
+
+cd ${CURDIR}
+
+# -------------------------
 # install all wheels we've built so far
 # -------------------------
 cd ${CURDIR}
