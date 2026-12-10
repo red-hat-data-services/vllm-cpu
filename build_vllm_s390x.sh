@@ -134,10 +134,12 @@ python -m maturin build --release --out "${WHEEL_DIR}"
 cd ${CURDIR}
 export OPENCV_VERSION=92
 export ENABLE_HEADLESS=1
-uv pip install numpy setuptools  wheel scikit_build build
+uv pip install numpy setuptools wheel "scikit-build<0.19" build
 git clone --recursive https://github.com/opencv/opencv-python.git -b ${OPENCV_VERSION}
 cd opencv-python
-uv build --wheel --out-dir ${WHEEL_DIR} --no-build-isolation
+sed -i -E -e 's/"setuptools.+",/"setuptools",/g' pyproject.toml
+echo "scikit-build<0.19" > /tmp/opencv_build_constraints.txt
+uv build --wheel --build-constraint /tmp/opencv_build_constraints.txt --out-dir ${WHEEL_DIR}
 
 # -------------------------
 # numba & llvmlite
@@ -199,6 +201,25 @@ echo '[patch.crates-io]' >> Cargo.toml
 echo 'aws-lc-sys = { path = "/root/aws-lc-rs/aws-lc-sys" }' >> Cargo.toml
 uv pip install maturin
 python -m maturin build --release --out "${WHEEL_DIR}"
+
+# -------------------------
+# fastar (built from source to pick up patched Rust deps, e.g. zstd-safe)
+# -------------------------
+cd ${CURDIR}
+
+export FASTAR_VERSION=${FASTAR_VERSION:-"v0.12.0"}
+
+git clone https://github.com/DoctorJohn/fastar.git
+cd fastar
+git checkout "${FASTAR_VERSION}"
+
+# Update Rust dependencies (pulls in fixed zstd-safe)
+cargo update
+
+# Build wheel using uv
+uv build --wheel --out-dir "${WHEEL_DIR}" --python 3.12
+
+cd ${CURDIR}
 
 # -------------------------
 # install all wheels we've built so far
