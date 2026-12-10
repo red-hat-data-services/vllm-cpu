@@ -165,15 +165,42 @@ git clone --recursive https://github.com/opencv/opencv-python.git -b ${OPENCV_VE
     cd opencv-python && \
     if  [[ ${OPENCV_VERSION} == "92" ]]; then sed -i 's/__ARCH_PWR10__/__ARCH_PWR10__)/' opencv/modules/core/include/opencv2/core/vsx_utils.hpp; fi && \
     sed -i -E -e 's/"setuptools.+",/"setuptools",/g' pyproject.toml && \
-    #python -m build --wheel --installer=uv --outdir ${WHEEL_DIR}
-    uv build --wheel --out-dir ${WHEEL_DIR}
+    echo "scikit-build<0.19" > /tmp/opencv_build_constraints.txt && \
+    uv build --wheel --build-constraint /tmp/opencv_build_constraints.txt --out-dir ${WHEEL_DIR}
 }
+
+
+install_fastar() {
+    cd "${CURDIR}"
+
+    export FASTAR_VERSION=${FASTAR_VERSION:-"v0.12.0"}
+
+    TEMP_BUILD_DIR=$(mktemp -d)
+    cd "${TEMP_BUILD_DIR}"
+
+    : ================== Installing Fastar ==================
+
+    git clone https://github.com/DoctorJohn/fastar.git
+    cd fastar
+
+    git checkout "${FASTAR_VERSION}"
+
+    # Update Rust dependencies
+    cargo update
+
+    # Build wheel using uv
+    uv build --wheel --out-dir "${WHEEL_DIR}" --python 3.12
+
+    cd "${CURDIR}"
+    rm -rf "${TEMP_BUILD_DIR}"
+}
+
 
 install_torch_family
 install_pyarrow
 install_numba
 install_opencv
-
+install_fastar
 #wait $(jobs -p)
 
 # back to vLLM root

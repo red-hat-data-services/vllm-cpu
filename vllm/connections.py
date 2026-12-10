@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import threading
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from typing import Optional
@@ -9,7 +10,77 @@ import aiohttp
 import requests
 from urllib3.util import parse_url
 
+import vllm.envs as envs
 from vllm.version import __version__ as VLLM_VERSION
+
+_KiB_bytes = 1024
+_MiB_bytes = 1024 * _KiB_bytes
+_RESPONSE_READ_CHUNK_SIZE = 64 * _KiB_bytes
+
+
+class MediaRequestDownloadSizeExceededError(ValueError):
+    """Raised when all HTTP media downloads in one request exceed the limit."""
+
+
+class MediaRequestDownloadBudget:
+    """Thread-safe total of HTTP media bytes received for one request."""
+
+    def __init__(self) -> None:
+        self.used = 0
+        self._lock = threading.Lock()
+
+    def charge(self, size: int) -> None:
+        limit_mb = envs.VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB
+        if limit_mb <= 0:
+            return
+        limit = limit_mb * _MiB_bytes
+        with self._lock:
+            received = self.used + size
+            if received > limit:
+                raise MediaRequestDownloadSizeExceededError(
+                    "Request media downloads exceed "
+                    f"VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB={limit_mb:g} "
+                    f"({received} bytes received).")
+            self.used = received
+
+
+def _append_chunk(
+    chunks: list[bytes],
+    chunk: bytes,
+    request_budget: Optional[MediaRequestDownloadBudget] = None,
+) -> None:
+    if not chunk:
+        return
+    if request_budget is not None:
+        request_budget.charge(len(chunk))
+    chunks.append(chunk)
+
+
+def _read_response_bytes(
+    response: requests.Response,
+    request_budget: Optional[MediaRequestDownloadBudget] = None,
+) -> bytes:
+    if request_budget is None:
+        return response.content
+
+    chunks: list[bytes] = []
+    for chunk in response.iter_content(_RESPONSE_READ_CHUNK_SIZE):
+        _append_chunk(chunks, chunk, request_budget)
+    return b"".join(chunks)
+
+
+async def _async_read_response_bytes(
+    response: aiohttp.ClientResponse,
+    request_budget: Optional[MediaRequestDownloadBudget] = None,
+) -> bytes:
+    if request_budget is None:
+        return await response.read()
+
+    chunks: list[bytes] = []
+    async for chunk in response.content.iter_chunked(
+            _RESPONSE_READ_CHUNK_SIZE):
+        _append_chunk(chunks, chunk, request_budget)
+    return b"".join(chunks)
 
 
 class HTTPConnection:
@@ -85,17 +156,21 @@ class HTTPConnection:
                           timeout=timeout,
                           allow_redirects=allow_redirects)
 
-    def get_bytes(self,
-                  url: str,
-                  *,
-                  timeout: Optional[float] = None,
-                  allow_redirects: bool = True) -> bytes:
+    def get_bytes(
+        self,
+        url: str,
+        *,
+        timeout: Optional[float] = None,
+        allow_redirects: bool = True,
+        request_budget: Optional[MediaRequestDownloadBudget] = None,
+    ) -> bytes:
         with self.get_response(url,
+                               stream=request_budget is not None,
                                timeout=timeout,
                                allow_redirects=allow_redirects) as r:
             r.raise_for_status()
 
-            return r.content
+            return _read_response_bytes(r, request_budget)
 
     async def async_get_bytes(
         self,
@@ -103,12 +178,13 @@ class HTTPConnection:
         *,
         timeout: Optional[float] = None,
         allow_redirects: bool = True,
+        request_budget: Optional[MediaRequestDownloadBudget] = None,
     ) -> bytes:
         async with await self.get_async_response(
                 url, timeout=timeout, allow_redirects=allow_redirects) as r:
             r.raise_for_status()
 
-            return await r.read()
+            return await _async_read_response_bytes(r, request_budget)
 
     def get_text(self, url: str, *, timeout: Optional[float] = None) -> str:
         with self.get_response(url, timeout=timeout) as r:
