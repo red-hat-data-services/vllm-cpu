@@ -171,6 +171,114 @@ export OPENCV_VERSION=${OPENCV_VERSION:-4.13.0.92}
 # RUN BUILDS
 ########################################
 
+rust_cve_fixes() {
+  latest_git_tag() {
+    local repo_url="$1"
+    git ls-remote --tags --refs "$repo_url" \
+      | awk -F/ '{print $NF}' \
+      | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' \
+      | sort -V \
+      | tail -n 1
+  }
+
+  TIKTOKEN_VER=$(latest_git_tag "https://github.com/openai/tiktoken.git")
+  #LLGUIDANCE_VER=$(latest_git_tag "https://github.com/guidance-ai/llguidance.git")
+  LLGUIDANCE_VER=v1.7.6 # vllm pins it to >=1.7.0,<1.8.0
+  HARMONY_VER=$(latest_git_tag "https://github.com/openai/harmony.git")
+
+  git clone --depth 1 https://github.com/openai/tiktoken.git -b "$TIKTOKEN_VER" /tiktoken
+  git clone --depth 1 https://github.com/guidance-ai/llguidance.git -b "$LLGUIDANCE_VER" /llguidance
+  git clone --depth 1 https://github.com/openai/harmony.git -b "$HARMONY_VER" /harmony
+
+  for repo in /tiktoken /llguidance /harmony /vllm-cpu/rust; do
+    (cd "$repo" && cargo fetch)
+  done
+
+  TARGET_BITVEC_VER=$(cargo search bit-vec --limit 1 | awk -F'"' '/^bit-vec =/ {print $2}' | cut -d. -f1,2)
+
+  # Copy and patch every bit-set-* version found in the Cargo registry
+  REGISTRY_SRC=$(find ~/.cargo/registry/src -mindepth 1 -maxdepth 1 -type d | head -n 1)
+  mkdir -p /patches
+  for src_dir in "$REGISTRY_SRC"/bit-set-*; do
+    [ -d "$src_dir" ] || continue
+    crate_name=$(basename "$src_dir")
+    ver="${crate_name#bit-set-}"
+    major_minor=$(echo "$ver" | cut -d. -f1,2)
+    patch_dir="/patches/bit-set-${major_minor}"
+
+    if [ ! -f "$patch_dir/Cargo.toml" ]; then
+      cp -r "$src_dir" "$patch_dir"
+      sed -i "/\[dependencies\.bit-vec\]/,/^\[/ s/version = \"[^\"]*\"/version = \"${TARGET_BITVEC_VER}\"/" "$patch_dir/Cargo.toml"
+    fi
+  done
+
+  apply_patch_and_update() {
+    local repo_dir="$1"
+    local toml="$repo_dir/Cargo.toml"
+    local lock="$repo_dir/Cargo.lock"
+
+    (
+      cd "$repo_dir"
+      # Parse Cargo.lock directly for all bit-set and bit-vec versions (avoids cargo tree ambiguity)
+      mapfile -t bitset_pkgs < <(
+        awk '/^\[\[package\]\]/{name=""; ver=""} /^name = /{gsub(/"/,"",$3); name=$3} /^version = /{gsub(/"/,"",$3); ver=$3; if(name=="bit-set") print ver}' "$lock" \
+          | sort -Vr -u
+      )
+      mapfile -t bitvec_pkgs < <(
+        awk '/^\[\[package\]\]/{name=""; ver=""} /^name = /{gsub(/"/,"",$3); name=$3} /^version = /{gsub(/"/,"",$3); ver=$3; if(name=="bit-vec") print ver}' "$lock" \
+          | sort -Vr -u
+      )
+
+      local patch_lines=""
+      local idx=0
+      local update_args=()
+
+      for ver in "${bitvec_pkgs[@]}"; do
+        update_args+=(-p "bit-vec@${ver}")
+      done
+
+      for ver in "${bitset_pkgs[@]}"; do
+        major_minor=$(echo "$ver" | cut -d. -f1,2)
+        patch_dir="/patches/bit-set-${major_minor}"
+        update_args+=(-p "bit-set@${ver}")
+
+        if [ "$idx" -eq 0 ]; then
+          patch_lines="bit-set = { path = \"${patch_dir}\" }"
+        else
+          alias_name="bit-set-${major_minor//./}"
+          patch_lines="${patch_lines}\n${alias_name} = { package = \"bit-set\", path = \"${patch_dir}\" }"
+        fi
+        idx=$((idx + 1))
+      done
+
+      if [ -n "$patch_lines" ] && ! grep -q '/patches/bit-set-' "$toml"; then
+        if grep -q '^\[patch\.crates-io\]' "$toml"; then
+          sed -i "/^\[patch\.crates-io\]/a ${patch_lines}" "$toml"
+        else
+          printf "\n[patch.crates-io]\n%b\n" "$patch_lines" >> "$toml"
+        fi
+      fi
+
+      if [ "${#update_args[@]}" -gt 0 ]; then
+        cargo update "${update_args[@]}"
+      fi
+    )
+  }
+
+  for repo in /harmony /tiktoken /llguidance /vllm-cpu/rust; do
+    apply_patch_and_update "$repo"
+  done
+
+  for repo in /harmony /tiktoken /llguidance; do
+    (cd "$repo" && uv build --wheel --out-dir ${WHEEL_DIR})
+  done
+}
+
+# CVE-2026-68510: https://redhat.atlassian.net/browse/RHAI-148473
+# bit-vec is 2-3 levels deep in transirive dependencies
+# we need to patch each dependency which pulls in bit-vec to at least 0.10
+rust_cve_fixes
+
 install_packages
 
 ########################################
