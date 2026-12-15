@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+import torch
 from PIL import Image
 
 from vllm import envs
@@ -181,9 +182,18 @@ class VideoMediaIO(MediaIO[npt.NDArray]):
         self.video_loader = VIDEO_LOADER_REGISTRY.load(video_loader_backend)
 
     def load_bytes(self, data: bytes) -> tuple[npt.NDArray, dict[str, Any]]:
-        return self.video_loader.load_bytes(data,
-                                            num_frames=self.num_frames,
-                                            **self.kwargs)
+        video = self.video_loader.load_bytes(data,
+                                             num_frames=self.num_frames,
+                                             **self.kwargs)
+        frames = video[0] if isinstance(video, tuple) else video
+        budget = getattr(self.image_io, "decoded_budget", None)
+        shape = getattr(frames, "shape", None)
+        if budget is not None and shape is not None and len(shape) >= 3:
+            decoded_bytes = (frames.numel() *
+                             frames.element_size() if isinstance(
+                                 frames, torch.Tensor) else frames.nbytes)
+            budget.charge(decoded_bytes)
+        return video
 
     def load_base64(self, media_type: str,
                     data: str) -> tuple[npt.NDArray, dict[str, Any]]:

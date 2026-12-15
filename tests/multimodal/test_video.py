@@ -143,3 +143,27 @@ def test_opencv_video_io_colorspace(is_color: bool, fourcc: str, ext: str):
                                     normalize_image(np.array(image)))
             assert np.sum(np.isnan(sim)) / sim.size < 0.001
             assert np.nanmean(sim) > 0.99
+
+
+@pytest.mark.skip_global_cleanup
+def test_video_request_budget_counts_torch_frames(
+    monkeypatch: pytest.MonkeyPatch, ) -> None:
+    from types import SimpleNamespace
+
+    import torch
+
+    import vllm.envs as envs
+    from vllm.multimodal.base import MediaDecodedBudget
+    from vllm.multimodal.image import ImageMediaIO
+    from vllm.multimodal.video import VideoMediaIO
+
+    monkeypatch.setattr(envs, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", 16)
+    budget = MediaDecodedBudget()
+    video_io = VideoMediaIO(ImageMediaIO(decoded_budget=budget))
+    frames = torch.zeros((2, 2, 2, 3), dtype=torch.uint8)
+    video_io.video_loader = SimpleNamespace(
+        load_bytes=lambda *_args, **_kwargs: frames)
+
+    with pytest.raises(ValueError,
+                       match="VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"):
+        video_io.load_bytes(b"video")

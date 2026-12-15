@@ -381,8 +381,19 @@ class Processor:
             tokenizer = None
         else:
             tokenizer = self.tokenizer.get_lora_tokenizer(lora_request)
-            max_input_id = max(prompt_ids, default=0)
-            if max_input_id > tokenizer.max_token_id:
+
+        if prompt_ids:
+            max_token_id = model_config.get_vocab_size() - 1
+            if tokenizer is not None:
+                max_token_id = max(tokenizer.max_token_id, max_token_id)
+
+            min_input_id = min(prompt_ids)
+            if min_input_id < 0:
+                raise ValueError(
+                    f"Token id {min_input_id} is out of vocabulary")
+
+            max_input_id = max(prompt_ids)
+            if max_input_id > max_token_id:
                 raise ValueError(
                     f"Token id {max_input_id} is out of vocabulary")
 

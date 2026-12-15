@@ -3,14 +3,14 @@
 import base64
 from io import BytesIO
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 import numpy as np
 import numpy.typing as npt
 
 from vllm.utils import PlaceholderModule
 
-from .base import MediaIO
+from .base import MediaDecodedBudget, MediaIO
 
 try:
     import librosa
@@ -83,8 +83,14 @@ class AudioResampler:
 
 class AudioMediaIO(MediaIO[tuple[npt.NDArray, float]]):
 
-    def __init__(self, **kwargs) -> None:
+    def __init__(
+        self,
+        *,
+        decoded_budget: Optional[MediaDecodedBudget] = None,
+        **kwargs,
+    ) -> None:
         super().__init__()
+        self.decoded_budget = decoded_budget
 
         # `kwargs` contains custom arguments from
         # --media-io-kwargs for this modality.
@@ -93,8 +99,25 @@ class AudioMediaIO(MediaIO[tuple[npt.NDArray, float]]):
         # for flexible control.
         self.kwargs = kwargs
 
+    def _load_with_budget(
+        self,
+        source: Union[BytesIO, Path],
+    ) -> tuple[npt.NDArray, float]:
+        budget = self.decoded_budget
+        if budget is None:
+            return librosa.load(source, sr=None)
+
+        reserved = budget.reserve(0)
+        decoded_bytes = 0
+        try:
+            audio = librosa.load(source, sr=None)
+            decoded_bytes = audio[0].nbytes
+            return audio
+        finally:
+            budget.settle(reserved, decoded_bytes)
+
     def load_bytes(self, data: bytes) -> tuple[npt.NDArray, float]:
-        return librosa.load(BytesIO(data), sr=None)
+        return self._load_with_budget(BytesIO(data))
 
     def load_base64(
         self,
@@ -104,7 +127,7 @@ class AudioMediaIO(MediaIO[tuple[npt.NDArray, float]]):
         return self.load_bytes(base64.b64decode(data))
 
     def load_file(self, filepath: Path) -> tuple[npt.NDArray, float]:
-        return librosa.load(filepath, sr=None)
+        return self._load_with_budget(filepath)
 
     def encode_base64(self, media: tuple[npt.NDArray, float]) -> str:
         audio, sr = media
