@@ -49,6 +49,18 @@ try_install_from_rhoai() {
 
 rpm -ivh https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm || true
 
+echo "========== ENABLED REPOSITORIES =========="
+microdnf repolist --enabled || true
+
+echo "========== REPOSITORY CONFIGURATION =========="
+ls -l /etc/yum.repos.d/ || true
+
+echo "========== NUMACTL PACKAGE AVAILABILITY =========="
+microdnf list available numactl numactl-devel || true
+
+echo "========== NUMACTL RPM SEARCH =========="
+find / -iname '*numactl*' 2>/dev/null || true
+
 microdnf install -y \
     python3.12 python3.12-devel python3.12-pip gcc \
     git jq gcc-toolset-14 gcc-toolset-14-libatomic-devel \
@@ -56,7 +68,7 @@ microdnf install -y \
     harfbuzz-devel kmod lcms2-devel libimagequant-devel libjpeg-turbo-devel \
     llvm15-devel libraqm-devel libtiff-devel libwebp-devel libxcb-devel \
     ninja-build openjpeg2-devel pkgconfig \
-    tcl-devel tk-devel xsimd-devel zeromq-devel zlib-devel patchelf file openblas openblas-devel protobuf numactl numactl-devel openmpi openmpi-devel
+    tcl-devel tk-devel xsimd-devel zeromq-devel zlib-devel patchelf file openblas openblas-devel numactl numactl-devel openmpi openmpi-devel
 
 ########################################
 # Python 3.12 virtual environment
