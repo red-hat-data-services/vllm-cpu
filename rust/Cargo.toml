@@ -36,7 +36,7 @@ clap = { version = "4.5.38", features = ["derive", "env"] }
 criterion = "0.5.1"
 easy-ext = "1.0.3"
 educe = "0.6.0"
-enum-as-inner = "0.7.0"
+enum-as-inner = "1.0.0"
 expect-test = "1.5.1"
 fastokens = "0.2.0"
 futures = "0.3.31"
