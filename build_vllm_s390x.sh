@@ -219,10 +219,10 @@ cd ${CURDIR}
 export MAX_JOBS=${MAX_JOBS:-"$(nproc)"}
 export OPENCV_VERSION=92
 export ENABLE_HEADLESS=1
-uv pip install numpy setuptools wheel scikit_build build
+uv pip install 'numpy==2.0.2' 'setuptools<70.0.0' wheel 'scikit-build==0.18.1' build
 git clone --recursive https://github.com/opencv/opencv-python.git -b ${OPENCV_VERSION}
 cd opencv-python
-python -m build --wheel --installer=uv --outdir "${WHEEL_DIR}"
+python -m build --wheel --no-isolation --outdir "${WHEEL_DIR}"
 
 # -------------------------
 # Build wheels for jinja2 and markupsafe for offline installation
